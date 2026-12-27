@@ -40,3 +40,7 @@ Example ~/.config/dps/config.json:
 ```
 
 No runtime inventory, local configs or credentials are committed to this repository.
+
+## Remotely managed Cloudflare tunnels
+
+For automatic API discovery, set a Cloudflare API token scoped to Cloudflare Tunnel:Read in the environment variable DPS_CLOUDFLARE_TOKEN, then add a cloudflare object to your private config with account_id and tunnel_ids (array of IDs). Run dps --cloudflare to refresh those routes. No token is stored or displayed. Path-based tunnel rules can be supplied as explicit URLs. Without a token, a private local route mapping can be provided in the config. The default command remains offline apart from Docker and local configuration reads.

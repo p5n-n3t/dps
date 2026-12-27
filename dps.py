@@ -23,7 +23,9 @@ def safe_url(s):
 def route(out,url,origin):
     if safe_url(url) and safe_url(origin):
         p=urlsplit(origin)
-        out.append((p.hostname,p.port or (443 if p.scheme=='https' else 80),url))
+        try: port=p.port or (443 if p.scheme=='https' else 80)
+        except ValueError: return
+        out.append((p.hostname,port,url))
 def nginx_routes(data):
     out=[]
     # Parse individual loaded config files; recognize aaPanel domain-specific include files.
@@ -83,15 +85,34 @@ def discover(args,config):
         for f in glob.glob(os.path.expanduser(pat)):
             try:
                 host=None
-                for line in Path(f).read_text().splitlines():
+                try: content=Path(f).read_text()
+                except PermissionError:
+                    if not args.sudo_proxy: raise
+                    content=run(['sudo','-n','cat',f])
+                for line in content.splitlines():
                     m=re.match(r'^\s*(?:-\s*)?hostname:\s*([A-Za-z0-9.-]+)\s*$',line)
                     if m: host=m[1]
                     m=re.match(r'^\s*service:\s*["\']?(https?://[^\s"\']+)',line)
                     if m and host: route(routes,'https://'+host,m[1]); host=None
                     if re.match(r'^\s*-\s+service:',line): host=None
-            except OSError: warnings.append('Some tunnel configs unreadable')
+            except (OSError,subprocess.SubprocessError): warnings.append('Some tunnel configs unreadable')
     for r in config.get('routes',[]):
         if isinstance(r,dict): route(routes,r.get('url',''),r.get('origin',''))
+    if args.cloudflare:
+        import urllib.request
+        cf=config.get('cloudflare',{}); token=os.getenv(cf.get('token_env','DPS_CLOUDFLARE_TOKEN'),'')
+        account=cf.get('account_id','')
+        if not token or not re.fullmatch(r'[a-fA-F0-9]{32}',account): warnings.append('Cloudflare read token or account missing')
+        else:
+            for tunnel in cf.get('tunnel_ids',[]):
+                if not re.fullmatch(r'[a-fA-F0-9-]{36}',tunnel): continue
+                try:
+                    url='https://api.cloudflare.com/client/v4/accounts/'+account+'/cfd_tunnel/'+tunnel+'/configurations'
+                    req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
+                    with urllib.request.urlopen(req,timeout=8) as response: cfg=json.load(response)
+                    for entry in cfg.get('result',{}).get('config',{}).get('ingress',[]):
+                        if entry.get('hostname') and not entry.get('path'): route(routes,'https://'+entry['hostname'],entry.get('service',''))
+                except Exception: warnings.append('Cloudflare tunnel lookup failed')
     return sorted(set(routes)),warnings
 
 def duration(s):
@@ -105,7 +126,7 @@ def collect(items,routes,config):
         labels=d.get('Config',{}).get('Labels') or {}; name=d['Name'].lstrip('/')
         group=labels.get('com.docker.compose.project') or name
         short=labels.get('com.docker.compose.service') or name
-        group=config.get('groups',{}).get(group,group)
+        group=config.get('groups',{}).get(group,{'ollama_and_openwebui':'Ollama / Open WebUI','openwebui-ollama':'Ollama / Open WebUI'}.get(group,group))
         short=config.get('names',{}).get(name,short)
         n=d.get('NetworkSettings') or {}; nets=n.get('Networks') or {}
         ips=sorted({v[k] for v in nets.values() for k in ('IPAddress','GlobalIPv6Address') if v.get(k)})
@@ -175,6 +196,8 @@ def main():
     p.add_argument('--no-links',action='store_true'); p.add_argument('--full-names',action='store_true')
     p.add_argument('--sudo-proxy',action='store_true',help='read active nginx config using noninteractive sudo')
     p.add_argument('--no-proxy',action='store_true'); p.add_argument('--filter',default='')
+    p.add_argument('--cloudflare',action='store_true',help='query configured remote tunnels using a scoped read-only API token from the environment')
+    p.add_argument('--version',action='version',version='DPS 0.2.0')
     p.add_argument('--config',default=os.path.expanduser('~/.config/dps/config.json'))
     args=p.parse_args()
     try:
@@ -188,7 +211,11 @@ def main():
         else:
             tty=sys.stdout.isatty()
             print(render(rows,args.width or shutil.get_terminal_size((80,24)).columns,tty and not args.no_color and 'NO_COLOR' not in os.environ,tty and not args.no_links,args.layout,args.full_names))
-        for msg in warnings: print('dps: '+msg,file=sys.stderr)
+        for msg in warnings:
+            if args.json: print('dps: '+msg,file=sys.stderr)
+            else:
+                for line in textwrap.wrap('dps: '+msg,max(20,args.width or shutil.get_terminal_size((80,24)).columns)):
+                    print(line,file=sys.stderr)
     except (OSError,ValueError,subprocess.SubprocessError) as e:
         print('dps: inventory failed: '+str(e),file=sys.stderr); return 1
     return 0

@@ -15,6 +15,7 @@ location /api/ { proxy_pass http://127.0.0.1:4000; } }'''
                     self.assertLessEqual(len(ANSI.sub('',line)),w,(w,layout,line))
     @unittest.skipUnless(os.environ.get('DPS_LIVE_TEST')=='1','requires Docker host')
     def test_live_pty(self):
+        expected=subprocess.check_output(['docker','ps','-q'],text=True).split()
         for w in (24,32,40,42,48,60,80,105,120,160,240):
             master,slave=pty.openpty()
             fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',30,w,0,0))
@@ -32,6 +33,7 @@ location /api/ { proxy_pass http://127.0.0.1:4000; } }'''
             self.assertEqual(p.wait(timeout=30),0)
             for line in ANSI.sub('',data.decode()).splitlines():
                 self.assertLessEqual(len(line),w,(w,line))
-            self.assertIn('open-webui',data.decode())
+            for cid in expected: self.assertIn(cid,ANSI.sub('',data.decode()))
+            if not expected: self.assertIn('No matching containers',data.decode())
             print('Verified actual PTY:',w,'columns')
 if __name__=='__main__': unittest.main()
