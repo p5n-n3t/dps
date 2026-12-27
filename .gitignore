@@ -3,3 +3,9 @@ __pycache__/
 .running-before
 *.local.json
 .env
+
+.inventory-*
+.check-*
+.cleanup-*
+.deploy-*
+.report-*
